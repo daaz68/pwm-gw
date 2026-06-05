@@ -1,6 +1,7 @@
 # RP2040 PWM Duty Cycle Measurement with Kalman Filter
 
-This project implements a PWM duty cycle measurement system using the Raspberry Pi Pico (RP2040) microcontroller. The output PWM automatically tracks the input PWM duty cycle with inverted polarity.
+This project implements a PWM duty cycle measurement system using the Raspberry Pi Pico (RP2040) microcontroller. The output PWM automatically tracks the input PWM duty cycle with inverted polarity and outputs the same duty cycle on GPIO 14. The input PWM is measured on GPIO 8 using an interrupt service routine, and the measurements are smoothed using a Kalman filter to reduce noise while still tracking actual changes in the duty cycle.
+
 
 ## Features
 
