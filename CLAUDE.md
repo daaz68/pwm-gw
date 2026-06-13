@@ -1,12 +1,15 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
 # RP2040 PWM Duty Cycle Measurement with Kalman Filter
 
-This project implements a PWM duty cycle measurement system using the Raspberry Pi Pico (RP2040) microcontroller. The output PWM automatically tracks the input PWM duty cycle with inverted polarity and outputs the same duty cycle on GPIO 14. The input PWM is measured on GPIO 8 using an interrupt service routine, and the measurements are smoothed using a Kalman filter to reduce noise while still tracking actual changes in the duty cycle.
-
+This project implements a PWM duty cycle measurement system using the Raspberry Pi Pico (RP2040) microcontroller. The output PWM automatically tracks the input PWM duty cycle with inverted polarity and outputs the same duty cycle on GPIO 15. The input PWM is measured on GPIO 8 using an interrupt service routine, and the measurements are smoothed using a Kalman filter to reduce noise while still tracking actual changes in the duty cycle.
 
 ## Features
 
-- **PWM Output**: Generates a 25kHz PWM signal on GPIO 14
-- **PWM Input Measurement**: Measures incoming PWM duty cycle on GPIO 8 via interrupt service routine
+- **PWM Output**: Generates a 25kHz PWM signal on GPIO 15
+- **PWM Input Measurement**: Measures incoming PWM duty cycle on GPIO 7 via interrupt service routine
 - **Kalman Filter**: Smooths measurements to reduce noise while tracking actual changes
 - **Automatic Feedback**: Output PWM duty cycle updates to match filtered input (with inverted polarity)
 - **DEBUG_ENABLE**: Conditional compilation for printf statements
@@ -48,7 +51,7 @@ After flashing, connect via UART (115200 baud) to see measurements:
 Duty Cycle - Raw: XX.XX%, Filtered: YY.YY%
 ```
 
-The output PWM on GPIO 14 automatically tracks the input PWM duty cycle with inverted polarity:
+The output PWM on GPIO 15 automatically tracks the input PWM duty cycle with inverted polarity:
 - Input 0% → Output 100%
 - Input 50% → Output 50%
 - Input 100% → Output 0%
@@ -66,5 +69,5 @@ The input measurement on GPIO 8 averages over 100 cycles before applying the Kal
 
 | Pin | Function |
 |-----|----------|
-| GPIO 8 | PWM input measurement |
-| GPIO 14 | PWM output |
+| GPIO 7 | PWM input measurement |
+| GPIO 15 | PWM PWM output |
