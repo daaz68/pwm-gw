@@ -20,7 +20,7 @@
 
 /* DEBUG enable flag */
 #ifndef DEBUG_ENABLE
-#define DEBUG_ENABLE 1
+#define DEBUG_ENABLE 0
 #endif
 
 #if DEBUG_ENABLE
@@ -30,7 +30,7 @@
 #endif
 
 /* Configuration */
-#define PWM_OUTPUT_GPIO   14
+#define PWM_OUTPUT_GPIO   15
 #define PWM_INPUT_GPIO    8
 #define PWM_BASE_FREQ     25000  /* 25kHz base frequency */
 
@@ -236,6 +236,7 @@ static void update_pwm_duty_cycle(float new_duty_cycle) {
 
     /* Calculate compare value - invert polarity: high_time becomes low_time */
     uint16_t compare = (uint16_t)((100.0f - new_duty_cycle) / 100.0f * 4999);
+	compare = 0;
     pwm_set_chan_level(slice_num, channel, compare);
 }
 
