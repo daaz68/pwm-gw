@@ -175,12 +175,12 @@ void gpio_irq_handler(void) {
                         measured_duty_cycle_raw = raw_duty_cycle;
                         duty_cycle_filtered = kalman_update(&kalman, raw_duty_cycle);
                     } else {
-                        DEBUG_LOG("Invalid measurement ignored: %.2f%%\n", raw_duty_cycle);
+                        DEBUG_LOG("Invalid measurement ignored: %.2f%%\r\n", raw_duty_cycle);
                     }
                 }
 
                 new_measurement_ready = true;
-                DEBUG_LOG("Raw: %.2f%%, Filtered: %.2f%%\n",
+                DEBUG_LOG("Raw: %.2f%%, Filtered: %.2f%%\r\n",
                           raw_duty_cycle, duty_cycle_filtered);
 
                 /* Reset for next batch */
@@ -221,7 +221,7 @@ void init_pwm_input_measurement(void) {
     /* Set IRQ priority */
     irq_set_priority(IO_IRQ_BANK0, PICO_LOWEST_IRQ_PRIORITY);
 
-    DEBUG_LOG("PWM input measurement initialized on GPIO %d\n", PWM_INPUT_GPIO);
+    DEBUG_LOG("PWM input measurement initialized on GPIO %d\r\n", PWM_INPUT_GPIO);
 }
 
 /* Initialize PWM output on GPIO 14 */
@@ -251,7 +251,7 @@ void init_pwm_output(void) {
     /* Configure GPIO for PWM function */
     gpio_set_function(PWM_OUTPUT_GPIO, GPIO_FUNC_PWM);
 
-    DEBUG_LOG("PWM output initialized on GPIO %d with %.2f%% duty cycle\n",
+    DEBUG_LOG("PWM output initialized on GPIO %d with %.2f%% duty cycle\r\n",
               PWM_OUTPUT_GPIO, duty_cycle_config);
 }
 
@@ -287,17 +287,18 @@ int main(void) {
     gpio_set_function(DEBUG_UART_RX_PIN, GPIO_FUNC_UART);
 
     /* Confirm connectivity on both channels */
-    printf("\r\n--- System Booted ---\r\n");
-    printf("USB Stdout: Enabled\r\n");
-    printf("UART0 Stdout (GP0/1): Enabled\r\n");
+    DEBUG_LOG("\r\n--- System Booted ---\r\n");
+    DEBUG_LOG("USB Stdout: Enabled\r\n");
+    DEBUG_LOG("UART0 Stdout (GP0/1): Enabled\r\n");
 
-    uart1_printf("\r\n--- UART1 Debugging Active ---\r\n");
-    uart1_printf("TX: GPIO %d | RX: GPIO %d | Baud: %d\r\n",
+    DEBUG_LOG("\r\n--- UART1 Debugging Active ---\r\n");
+    DEBUG_LOG("TX: GPIO %d | RX: GPIO %d | Baud: %d\r\n",
                  DEBUG_UART_TX_PIN, DEBUG_UART_RX_PIN, DEBUG_UART_BAUD);
 
-    DEBUG_LOG("RP2040 PWM Duty Cycle Measurement Started\n");
-    DEBUG_LOG("Duty cycle configuration: %.2f%%\n", duty_cycle_config);
-    DEBUG_LOG("Kalman filter Q=%.3f, R=%.3f\n", kalman.q, kalman.r);
+    DEBUG_LOG("RP2040 PWM Duty Cycle Measurement Started\r\n");
+    DEBUG_LOG("Duty cycle configuration: %.2f%%\r\n", duty_cycle_config);
+    DEBUG_LOG("Kalman filter Q=%.3f, R=%.3f\r\n", kalman.q, kalman.r);
+
 
     /* Initialize PWM input measurement first */
     init_pwm_input_measurement();
@@ -305,14 +306,16 @@ int main(void) {
     /* Initialize PWM output */
     init_pwm_output();
 
+	fflush(stdout);
+
     while (1) {
         if (new_measurement_ready) {
             /* Disable interrupts while reading filtered value and updating PWM */
             saved_srpri = save_and_disable_interrupts();
 
 #if DEBUG_ENABLE
-            printf("Duty Cycle - Raw: %.2f%%, Filtered: %.2f%%\n",
-                   measured_duty_cycle_raw, duty_cycle_filtered);
+            DEBUG_LOG("Duty Cycle - Raw: %.2f%%, Filtered: %.2f%%\r\n",
+                      measured_duty_cycle_raw, duty_cycle_filtered);
 #endif
 
             /* Update output PWM to match filtered input duty cycle */
@@ -324,6 +327,6 @@ int main(void) {
         }
 
         /* Small delay to avoid flooding */
-        sleep_ms(100);
+        sleep_ms(1000);
     }
 }
