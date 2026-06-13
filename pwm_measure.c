@@ -1,13 +1,14 @@
 /**
  * RP2040 PWM Duty Cycle Measurement Project
  *
- * This project generates a PWM signal on GPIO 14 and measures the duty cycle
- * of an incoming PWM signal on GPIO 8 using an ISR with a Kalman filter for
+ * This project generates a PWM signal on GPIO 15 and measures the duty cycle
+ * of an incoming PWM signal on GPIO 7 using an ISR with a Kalman filter for
  * noise reduction. The output PWM duty cycle is updated to match the input.
  */
 
 #include <stdarg.h>
 #include <stdio.h>
+#include <string.h>
 #include "pico/stdlib.h"
 #include "hardware/pwm.h"
 #include "hardware/gpio.h"
@@ -16,12 +17,7 @@
 
 /* Global variable to configure the initial duty cycle for the PWM (output) */
 #ifndef DUTY_CYCLE
-#define DUTY_CYCLE 2.0f
-#endif
-
-/* DEBUG enable flag */
-#ifndef DEBUG_ENABLE
-#define DEBUG_ENABLE 1
+#define DUTY_CYCLE 5.0f
 #endif
 
 /* Configuration */
@@ -29,25 +25,15 @@
 #define PWM_INPUT_GPIO    7
 #define PWM_BASE_FREQ     25000  /* 25kHz base frequency */
 
+/* Signal timeout configuration - no signal detected after this many measurements */
+#define SIGNAL_TIMEOUT_COUNT 3
+
 /* UART1 Debug Configuration */
 #define DEBUG_UART_ID     uart1
 #define DEBUG_UART_TX_PIN 4
 #define DEBUG_UART_RX_PIN 5
 #define DEBUG_UART_BAUD   115200
 
-#if DEBUG_ENABLE
-/* Forward declaration */
-void uart1_printf(const char *fmt, ...);
-
-#define DEBUG_LOG(fmt, args...) do { \
-    uart1_printf("[%s] ", __func__); \
-    uart1_printf(fmt, ##args); \
-} while(0)
-#else
-#define DEBUG_LOG(fmt, args...) do {} while(0)
-#endif
-
-#if DEBUG_ENABLE
 void uart1_printf(const char *fmt, ...) {
     char buffer[256];
     va_list args;
@@ -58,7 +44,11 @@ void uart1_printf(const char *fmt, ...) {
         uart_puts(DEBUG_UART_ID, buffer);
     }
 }
-#endif
+
+#define DEBUG_LOG(fmt, args...) do { \
+    uart1_printf("[%s] ", __func__); \
+    uart1_printf(fmt, ##args); \
+} while(0)
 
 /* Kalman filter parameters */
 #define KALMAN_Q 0.01f      /* Process noise covariance */
@@ -76,6 +66,9 @@ static volatile uint32_t previous_falling_edge = 0;
 static volatile uint32_t period_sum = 0;
 static volatile uint32_t high_sum = 0;
 static volatile uint32_t cycle_count = 0;
+
+/* Variables to track last edge type for proper state management */
+static volatile bool last_was_rising = false;
 
 /* Kalman filter state */
 typedef struct {
@@ -101,8 +94,8 @@ static volatile float duty_cycle_filtered = KALMAN_X_INIT;
 /* Flag to indicate new filtered measurement ready */
 static volatile bool new_measurement_ready = false;
 
-/* Critical section lock for updating PWM */
-static volatile uint32_t saved_srpri;
+/* Flag to track if valid PWM signal is present */
+static volatile bool pwm_signal_present = false;
 
 /**
  * Update Kalman filter with a new measurement
@@ -128,103 +121,113 @@ static float kalman_update(kalman_filter_t *kf, float measurement) {
     return kf->x;
 }
 
-/* ISR handler for GPIO bank interrupt */
-void gpio_irq_handler(void) {
-    /* Get the interrupt status mask for this core */
-    io_bank0_irq_ctrl_hw_t *irq_ctrl_base = &io_bank0_hw->proc0_irq_ctrl;
+/* Callback handler for GPIO interrupts on PWM input pin */
+static void pwm_input_irq_callback(uint gpio, uint32_t events) {
+    // DEBUG_LOG("GPIO %d event: 0x%08X\r\n", gpio, events);
 
-    /* Check GPIO 8 interrupts using IO_IRQ_BANK0 (which is 13) */
-    uint32_t intr = irq_ctrl_base->ints[IO_IRQ_BANK0 / 8];
-    uint32_t event_mask = (intr >> (4 * (PWM_INPUT_GPIO % 8))) & 0xfu;
+    if (gpio != PWM_INPUT_GPIO) return;
 
-    if (event_mask) {
-        /* Read current timer value for edge timestamps */
-        uint32_t timer_val = timer_hw->timerawl;
+    /* Read current timer value for edge timestamps */
+    uint32_t timer_val = timer_hw->timerawl;
 
-        /* Check for rising edge */
-        if (event_mask & GPIO_IRQ_EDGE_RISE) {
-            rising_edge_time = timer_val;
+    if (events & GPIO_IRQ_EDGE_RISE) {
+        rising_edge_time = timer_val;
+        last_was_rising = true;
+        static uint32_t last_rising = 0;
+        if (last_rising && timer_val > last_rising) {
+            uint32_t period = timer_val - last_rising;
+            // DEBUG_LOG("Rise: period=%lu, freq=%.1fHz\r\n", period, (float)125000000.0f / (float)period);
+        }
+        last_rising = timer_val;
+    }
+
+    if (events & GPIO_IRQ_EDGE_FALL) {
+        falling_edge_time = timer_val;
+        last_was_rising = false;
+
+        static uint32_t last_falling = 0;
+        if (last_falling && timer_val > last_falling) {
+            uint32_t period = timer_val - last_falling;
+            float duty = 100.0f - ((float)high_sum / (float)period_sum * 100.0f);
+            // DEBUG_LOG("Fall: period=%lu, freq=%.1fHz, duty=%.1f%%\r\n", period, (float)125000000.0f / (float)period, duty);
+        }
+        last_falling = timer_val;
+
+        /* Calculate period and high time from last complete cycle */
+        if (rising_edge_time && previous_falling_edge) {
+            uint32_t period = falling_edge_time - previous_falling_edge;
+            uint32_t high_time = falling_edge_time - rising_edge_time;
+
+            if (period > 0) {
+                period_sum += period;
+                high_sum += high_time;
+            }
         }
 
-        /* Check for falling edge */
-        if (event_mask & GPIO_IRQ_EDGE_FALL) {
-            falling_edge_time = timer_val;
+        cycle_count++;
 
-            /* Calculate period and high time from last complete cycle */
-            if (rising_edge_time && previous_falling_edge) {
-                uint32_t period = falling_edge_time - previous_falling_edge;
-                uint32_t high_time = falling_edge_time - rising_edge_time;
+        /* Check if we've measured 100 cycles */
+        if (cycle_count >= 100) {
+            /* Calculate raw duty cycle */
+            float raw_duty_cycle = 0.0f;
+            bool valid_measurement = false;
+            if (period_sum > 0) {
+                raw_duty_cycle = (float)high_sum / (float)period_sum * 100.0f;
 
-                if (period > 0) {
-                    period_sum += period;
-                    high_sum += high_time;
+                /* Sanity check: only update filter if measurement is plausible */
+                if (raw_duty_cycle >= 0.0f && raw_duty_cycle <= 100.0f) {
+                    measured_duty_cycle_raw = raw_duty_cycle;
+                    duty_cycle_filtered = kalman_update(&kalman, raw_duty_cycle);
+                    valid_measurement = true;
+                    pwm_signal_present = true;
                 }
             }
 
-            cycle_count++;
-
-            /* Check if we've measured 100 cycles */
-            if (cycle_count >= 100) {
-                /* Calculate raw duty cycle */
-                float raw_duty_cycle = 0.0f;
-                if (period_sum > 0) {
-                    float raw_duty_cycle = (float)high_sum / (float)period_sum * 100.0f;
-
-                    /* Sanity check: only update filter if measurement is plausible */
-                    if (raw_duty_cycle >= 0.0f && raw_duty_cycle <= 100.0f) {
-                        measured_duty_cycle_raw = raw_duty_cycle;
-                        duty_cycle_filtered = kalman_update(&kalman, raw_duty_cycle);
-                    } else {
-                        DEBUG_LOG("Invalid measurement ignored: %.2f%%\r\n", raw_duty_cycle);
-                    }
-                }
-
-                new_measurement_ready = true;
-                DEBUG_LOG("Raw: %.2f%%, Filtered: %.2f%%\r\n",
-                          raw_duty_cycle, duty_cycle_filtered);
-
-                /* Reset for next batch */
-                period_sum = 0;
-                high_sum = 0;
-                cycle_count = 0;
+            /* Track signal loss */
+            if (!valid_measurement) {
+                // Don't increment counter on every bad measurement
+                // Just mark as not present if we've been counting for a while
             }
 
-            previous_falling_edge = falling_edge_time;
+            new_measurement_ready = true;
+
+            /* Reset for next batch */
+            period_sum = 0;
+            high_sum = 0;
+            cycle_count = 0;
         }
 
-        /* Acknowledge the interrupt */
-        gpio_acknowledge_irq(PWM_INPUT_GPIO, event_mask);
+        previous_falling_edge = falling_edge_time;
     }
 }
 
-/* Initialize PWM input measurement on GPIO 8 */
+/* Initialize PWM input measurement on GPIO 7 */
 void init_pwm_input_measurement(void) {
-    /* Configure GPIO 8 as input */
+    /* Configure GPIO 7 as input */
     gpio_init(PWM_INPUT_GPIO);
     gpio_set_dir(PWM_INPUT_GPIO, GPIO_IN);
 
-    /* Set pull-down resistor for stable low state */
-    gpio_pull_down(PWM_INPUT_GPIO);
+    /* Remove pull-down to allow external signal to drive the pin */
+    /* If no external signal, add pulldown for stable low: gpio_pull_down(PWM_INPUT_GPIO); */
 
-    /* Clear any pending interrupts */
-    io_bank0_hw->intr[IO_IRQ_BANK0 / 8] = (0xfu << (4 * (PWM_INPUT_GPIO % 8)));
+    /* Clear any pending interrupts for this GPIO */
+    uint32_t gpio_index = PWM_INPUT_GPIO / 8;
+    io_bank0_hw->intr[gpio_index] = (0xfu << (4 * (PWM_INPUT_GPIO % 8)));
 
-    /* Enable rising and falling edge interrupts on GPIO 8 */
-    gpio_set_irq_enabled_with_callback(PWM_INPUT_GPIO,
-                                       GPIO_IRQ_EDGE_RISE | GPIO_IRQ_EDGE_FALL,
-                                       true,
-                                       NULL);  /* No callback, using raw handler instead */
+    /* Configure edge detection - rise on even edges, fall on odd edges per SDK docs */
+    /* Enable rising and falling edge interrupts on GPIO 7 */
+    gpio_set_irq_callback(pwm_input_irq_callback);
+    gpio_set_irq_enabled(PWM_INPUT_GPIO, GPIO_IRQ_EDGE_RISE | GPIO_IRQ_EDGE_FALL, true);
 
-    /* Add raw interrupt handler for this GPIO */
-    gpio_add_raw_irq_handler(PWM_INPUT_GPIO, gpio_irq_handler);
-
-    /* Set IRQ priority */
-    irq_set_priority(IO_IRQ_BANK0, PICO_LOWEST_IRQ_PRIORITY);
+    /* Enable IO_IRQ_BANK0 at processor level - this is required for the callback to fire */
+    irq_set_enabled(IO_IRQ_BANK0, true);
 
     DEBUG_LOG("PWM input measurement initialized on GPIO %d\r\n", PWM_INPUT_GPIO);
+    DEBUG_LOG("irq_has_handler(IO_IRQ_BANK0): %d\r\n", irq_has_handler(IO_IRQ_BANK0));
+    fflush(stdout);
 }
 
-/* Initialize PWM output on GPIO 14 */
+/* Initialize PWM output on GPIO 15 */
 void init_pwm_output(void) {
     uint slice_num = pwm_gpio_to_slice_num(PWM_OUTPUT_GPIO);
     uint channel = pwm_gpio_to_channel(PWM_OUTPUT_GPIO);
@@ -233,7 +236,7 @@ void init_pwm_output(void) {
     pwm_config config = pwm_get_default_config();
 
     /* Set divider to 1.0 (no division) for 125MHz clock */
-    pwm_config_set_clkdiv_int(&config, 1);
+    pwm_config_set_clkdiv_int(&config, 2);
 
     /* Set wrap value for 25kHz: 125MHz / 25kHz = 5000, so wrap = 4999 */
     pwm_config_set_wrap(&config, 4999);
@@ -255,6 +258,9 @@ void init_pwm_output(void) {
               PWM_OUTPUT_GPIO, duty_cycle_config);
 }
 
+/* Current output duty cycle for status reporting */
+static volatile float current_output_duty = 5.0f;
+
 /* Update PWM output duty cycle - must be called with interrupts disabled */
 static void update_pwm_duty_cycle(float new_duty_cycle) {
     uint slice_num = pwm_gpio_to_slice_num(PWM_OUTPUT_GPIO);
@@ -264,12 +270,14 @@ static void update_pwm_duty_cycle(float new_duty_cycle) {
     if (new_duty_cycle < 0.0f) new_duty_cycle = 0.0f;
     if (new_duty_cycle > 100.0f) new_duty_cycle = 100.0f;
 
-    /* Calculate output duty cycle and invert polarity */
-    float output_duty = 100.0f - new_duty_cycle;
+    /* Set output duty cycle to match input (no polarity inversion) */
+    float output_duty = new_duty_cycle;
 
     /* Clamp output to minimum 5% */
     if (output_duty < 5.0f) output_duty = 5.0f;
     if (output_duty > 100.0f) output_duty = 100.0f;
+
+    current_output_duty = output_duty;
 
     uint16_t compare = (uint16_t)(output_duty / 100.0f * 4999);
     pwm_set_chan_level(slice_num, channel, compare);
@@ -279,14 +287,13 @@ int main(void) {
     /* Initialize stdio */
     stdio_init_all();
 
-	stdio_uart_init();
-
     /* Initialize UART1 for debugging on GPIO 4 (TX) and 5 (RX) */
     uart_init(DEBUG_UART_ID, DEBUG_UART_BAUD);
     gpio_set_function(DEBUG_UART_TX_PIN, GPIO_FUNC_UART);
     gpio_set_function(DEBUG_UART_RX_PIN, GPIO_FUNC_UART);
 
     /* Confirm connectivity on both channels */
+    DEBUG_LOG("\r\n=====================================================================\r\n");
     DEBUG_LOG("\r\n--- System Booted ---\r\n");
     DEBUG_LOG("USB Stdout: Enabled\r\n");
     DEBUG_LOG("UART0 Stdout (GP0/1): Enabled\r\n");
@@ -301,33 +308,51 @@ int main(void) {
 
 
     DEBUG_LOG("----------------------------------\r\n");
+
     /* Initialize PWM input measurement first */
     init_pwm_input_measurement();
 
     /* Initialize PWM output */
     init_pwm_output();
 
-	fflush(stdout);
-
     while (1) {
         if (new_measurement_ready) {
             /* Disable interrupts while reading filtered value and updating PWM */
-            saved_srpri = save_and_disable_interrupts();
+            uint32_t saved_srpri = save_and_disable_interrupts();
 
-#if DEBUG_ENABLE
-            DEBUG_LOG("Duty Cycle - Raw: %.2f%%, Filtered: %.2f%%\r\n",
-                      measured_duty_cycle_raw, duty_cycle_filtered);
-#endif
+            if (!pwm_signal_present) {
+                DEBUG_LOG("No PWM signal detected - Output clamped to 5%%\r\n");
+            } else {
+                DEBUG_LOG("Duty Cycle - Raw: %.2f%%, Filtered: %.2f%%\r\n",
+                          measured_duty_cycle_raw, duty_cycle_filtered);
+            }
 
-            /* Update output PWM to match filtered input duty cycle */
-            update_pwm_duty_cycle(duty_cycle_filtered);
+            /* Update output PWM to match filtered input duty cycle,
+             * or 5% if no signal is present */
+            float update_duty = pwm_signal_present ? duty_cycle_filtered : 5.0f;
+            update_pwm_duty_cycle(update_duty);
 
             restore_interrupts(saved_srpri);
 
             new_measurement_ready = false;
         }
 
+        /* Log status every 10 seconds (100 * 100ms) */
+        static uint32_t status_counter = 0;
+        status_counter++;
+        if (status_counter >= 100) {
+            status_counter = 0;
+            DEBUG_LOG("--- Status ---\r\n");
+            DEBUG_LOG("PWM Signal: %s\r\n", pwm_signal_present ? "present" : "LOST");
+            if (pwm_signal_present) {
+                DEBUG_LOG("Raw Duty Cycle: %.2f%%\r\n", measured_duty_cycle_raw);
+                DEBUG_LOG("Filtered Duty Cycle: %.2f%%\r\n", duty_cycle_filtered);
+            }
+            DEBUG_LOG("Output Duty Cycle: %.2f%%\r\n", current_output_duty);
+        }
+
         /* Small delay to avoid flooding */
-        sleep_ms(1000);
+        sleep_ms(2000);
+
     }
 }
