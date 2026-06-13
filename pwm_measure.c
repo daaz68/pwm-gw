@@ -17,7 +17,7 @@
 
 /* Global variable to configure the initial duty cycle for the PWM (output) */
 #ifndef DUTY_CYCLE
-#define DUTY_CYCLE 5.0f
+#define DUTY_CYCLE 0.0f
 #endif
 
 /* Configuration */
@@ -27,6 +27,9 @@
 
 /* Signal timeout configuration - no signal detected after this many measurements */
 #define SIGNAL_TIMEOUT_COUNT 3
+
+/* Signal timeout in microseconds (1 second) */
+#define SIGNAL_TIMEOUT_US 1000000
 
 /* UART1 Debug Configuration */
 #define DEBUG_UART_ID     uart1
@@ -69,6 +72,9 @@ static volatile uint32_t cycle_count = 0;
 
 /* Variables to track last edge type for proper state management */
 static volatile bool last_was_rising = false;
+
+/* Timestamp of last ISR trigger (microseconds) */
+static volatile uint32_t last_isr_time_us = 0;
 
 /* Kalman filter state */
 typedef struct {
@@ -152,6 +158,9 @@ static void pwm_input_irq_callback(uint gpio, uint32_t events) {
             // DEBUG_LOG("Fall: period=%lu, freq=%.1fHz, duty=%.1f%%\r\n", period, (float)125000000.0f / (float)period, duty);
         }
         last_falling = timer_val;
+
+        /* Track ISR activity timestamp for signal timeout detection */
+        last_isr_time_us = timer_val;
 
         /* Calculate period and high time from last complete cycle */
         if (rising_edge_time && previous_falling_edge) {
@@ -273,8 +282,8 @@ static void update_pwm_duty_cycle(float new_duty_cycle) {
     /* Set output duty cycle to match input (no polarity inversion) */
     float output_duty = new_duty_cycle;
 
-    /* Clamp output to minimum 5% */
-    if (output_duty < 5.0f) output_duty = 5.0f;
+    /* Clamp output to valid range [0.0, 100.0] */
+    if (output_duty < 0.0f) output_duty = 0.0f;
     if (output_duty > 100.0f) output_duty = 100.0f;
 
     current_output_duty = output_duty;
@@ -328,8 +337,17 @@ int main(void) {
             }
 
             /* Update output PWM to match filtered input duty cycle,
-             * or 5% if no signal is present */
-            float update_duty = pwm_signal_present ? duty_cycle_filtered : 5.0f;
+             * or 0% if no signal has been detected for 1 second */
+            float update_duty;
+            uint32_t now_us = time_us_32();
+            bool signal_timeout = (now_us - last_isr_time_us) > SIGNAL_TIMEOUT_US;
+
+            if (!pwm_signal_present || signal_timeout) {
+                update_duty = 0.0f;
+                pwm_signal_present = false;  /* Ensure signal present flag is cleared */
+            } else {
+                update_duty = duty_cycle_filtered;
+            }
             update_pwm_duty_cycle(update_duty);
 
             restore_interrupts(saved_srpri);
@@ -349,6 +367,13 @@ int main(void) {
                 DEBUG_LOG("Filtered Duty Cycle: %.2f%%\r\n", duty_cycle_filtered);
             }
             DEBUG_LOG("Output Duty Cycle: %.2f%%\r\n", current_output_duty);
+
+            /* Check for signal timeout and report if applicable */
+            uint32_t now_us = time_us_32();
+            if (!pwm_signal_present && (now_us - last_isr_time_us) > SIGNAL_TIMEOUT_US) {
+                DEBUG_LOG("Signal timeout: %.3fs since last ISR\r\n",
+                          (float)(now_us - last_isr_time_us) / 1000000.0f);
+            }
         }
 
         /* Small delay to avoid flooding */
