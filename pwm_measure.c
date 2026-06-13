@@ -300,6 +300,7 @@ int main(void) {
     DEBUG_LOG("Kalman filter Q=%.3f, R=%.3f\r\n", kalman.q, kalman.r);
 
 
+    DEBUG_LOG("----------------------------------\r\n");
     /* Initialize PWM input measurement first */
     init_pwm_input_measurement();
 
