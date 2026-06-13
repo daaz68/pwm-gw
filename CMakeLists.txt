@@ -23,7 +23,9 @@ add_executable(pwm_measure
 )
 
 # Configure target
+pico_enable_stdio_usb(pwm_measure 0)
 pico_enable_stdio_uart(pwm_measure 1)
+add_definitions(-DPICO_DEFAULT_UART_BAUD_RATE=115200)
 pico_add_extra_outputs(pwm_measure)
 
 # Link against Pico libraries
@@ -32,4 +34,6 @@ target_link_libraries(pwm_measure
     hardware_pwm
     hardware_gpio
     hardware_irq
+	hardware_uart
+	pico_stdio_uart
 )

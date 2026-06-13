@@ -6,6 +6,7 @@
  * noise reduction. The output PWM duty cycle is updated to match the input.
  */
 
+#include <stdarg.h>
 #include <stdio.h>
 #include "pico/stdlib.h"
 #include "hardware/pwm.h"
@@ -23,16 +24,41 @@
 #define DEBUG_ENABLE 1
 #endif
 
-#if DEBUG_ENABLE
-#define DEBUG_LOG(fmt, args...) printf("%s: " fmt, __func__, ##args)
-#else
-#define DEBUG_LOG(fmt, args...) do {} while(0)
-#endif
-
 /* Configuration */
 #define PWM_OUTPUT_GPIO   15
 #define PWM_INPUT_GPIO    7
 #define PWM_BASE_FREQ     25000  /* 25kHz base frequency */
+
+/* UART1 Debug Configuration */
+#define DEBUG_UART_ID     uart1
+#define DEBUG_UART_TX_PIN 4
+#define DEBUG_UART_RX_PIN 5
+#define DEBUG_UART_BAUD   115200
+
+#if DEBUG_ENABLE
+/* Forward declaration */
+void uart1_printf(const char *fmt, ...);
+
+#define DEBUG_LOG(fmt, args...) do { \
+    uart1_printf("[%s] ", __func__); \
+    uart1_printf(fmt, ##args); \
+} while(0)
+#else
+#define DEBUG_LOG(fmt, args...) do {} while(0)
+#endif
+
+#if DEBUG_ENABLE
+void uart1_printf(const char *fmt, ...) {
+    char buffer[256];
+    va_list args;
+    va_start(args, fmt);
+    int len = vsnprintf(buffer, sizeof(buffer), fmt, args);
+    va_end(args);
+    if (len > 0) {
+        uart_puts(DEBUG_UART_ID, buffer);
+    }
+}
+#endif
 
 /* Kalman filter parameters */
 #define KALMAN_Q 0.01f      /* Process noise covariance */
@@ -252,6 +278,22 @@ static void update_pwm_duty_cycle(float new_duty_cycle) {
 int main(void) {
     /* Initialize stdio */
     stdio_init_all();
+
+	stdio_uart_init();
+
+    /* Initialize UART1 for debugging on GPIO 4 (TX) and 5 (RX) */
+    uart_init(DEBUG_UART_ID, DEBUG_UART_BAUD);
+    gpio_set_function(DEBUG_UART_TX_PIN, GPIO_FUNC_UART);
+    gpio_set_function(DEBUG_UART_RX_PIN, GPIO_FUNC_UART);
+
+    /* Confirm connectivity on both channels */
+    printf("\r\n--- System Booted ---\r\n");
+    printf("USB Stdout: Enabled\r\n");
+    printf("UART0 Stdout (GP0/1): Enabled\r\n");
+
+    uart1_printf("\r\n--- UART1 Debugging Active ---\r\n");
+    uart1_printf("TX: GPIO %d | RX: GPIO %d | Baud: %d\r\n",
+                 DEBUG_UART_TX_PIN, DEBUG_UART_RX_PIN, DEBUG_UART_BAUD);
 
     DEBUG_LOG("RP2040 PWM Duty Cycle Measurement Started\n");
     DEBUG_LOG("Duty cycle configuration: %.2f%%\n", duty_cycle_config);
