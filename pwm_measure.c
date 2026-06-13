@@ -127,7 +127,7 @@ void gpio_irq_handler(void) {
             /* Calculate period and high time from last complete cycle */
             if (rising_edge_time && previous_falling_edge) {
                 uint32_t period = falling_edge_time - previous_falling_edge;
-                uint32_t high_time = rising_edge_time - previous_falling_edge;
+                uint32_t high_time = falling_edge_time - rising_edge_time;
 
                 if (period > 0) {
                     period_sum += period;
@@ -234,8 +234,14 @@ static void update_pwm_duty_cycle(float new_duty_cycle) {
     if (new_duty_cycle < 0.0f) new_duty_cycle = 0.0f;
     if (new_duty_cycle > 100.0f) new_duty_cycle = 100.0f;
 
-    /* Calculate compare value - invert polarity: high_time becomes low_time */
-    uint16_t compare = (uint16_t)((100.0f - new_duty_cycle) / 100.0f * 4999);
+    /* Calculate output duty cycle and invert polarity */
+    float output_duty = 100.0f - new_duty_cycle;
+
+    /* Clamp output to minimum 5% */
+    if (output_duty < 5.0f) output_duty = 5.0f;
+    if (output_duty > 100.0f) output_duty = 100.0f;
+
+    uint16_t compare = (uint16_t)(output_duty / 100.0f * 4999);
     pwm_set_chan_level(slice_num, channel, compare);
 }
 
