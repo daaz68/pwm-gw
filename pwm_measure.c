@@ -20,7 +20,7 @@
 
 /* DEBUG enable flag */
 #ifndef DEBUG_ENABLE
-#define DEBUG_ENABLE 0
+#define DEBUG_ENABLE 1
 #endif
 
 #if DEBUG_ENABLE
@@ -142,12 +142,16 @@ void gpio_irq_handler(void) {
                 /* Calculate raw duty cycle */
                 float raw_duty_cycle = 0.0f;
                 if (period_sum > 0) {
-                    raw_duty_cycle = (float)high_sum / (float)period_sum * 100.0f;
-                }
-                measured_duty_cycle_raw = raw_duty_cycle;
+                    float raw_duty_cycle = (float)high_sum / (float)period_sum * 100.0f;
 
-                /* Update Kalman filter */
-                duty_cycle_filtered = kalman_update(&kalman, raw_duty_cycle);
+                    /* Sanity check: only update filter if measurement is plausible */
+                    if (raw_duty_cycle >= 0.0f && raw_duty_cycle <= 100.0f) {
+                        measured_duty_cycle_raw = raw_duty_cycle;
+                        duty_cycle_filtered = kalman_update(&kalman, raw_duty_cycle);
+                    } else {
+                        DEBUG_LOG("Invalid measurement ignored: %.2f%%\n", raw_duty_cycle);
+                    }
+                }
 
                 new_measurement_ready = true;
                 DEBUG_LOG("Raw: %.2f%%, Filtered: %.2f%%\n",
